@@ -31,12 +31,23 @@ export async function okxGet<T>(path: string, bucket: RateBucket, critical = tru
       await sleep(wait)
     }
     await buckets[bucket].acquire()
-    const response = await fetch(`${REST_BASE}/${path}`, { cache: 'no-store', signal: AbortSignal.timeout(8000) })
+    let response: Response
+    try {
+      response = await fetch(`${REST_BASE}/${path}`, { cache: 'no-store', signal: AbortSignal.timeout(15_000) })
+    } catch {
+      if (attempt === 3) throw new OkxError(`OKX request timed out or failed on ${path.split('?')[0]}`)
+      await sleep(500 * 2 ** attempt)
+      continue
+    }
     let body: { code?: string; msg?: string; data?: T[] } = {}
     try { body = await response.json() } catch { /* handled below */ }
     if (response.status === 429 || body.code === '50011') {
       const retryAfter = Number.parseInt(response.headers.get('Retry-After') ?? '5', 10)
-      haltUntil = Date.now() + (Number.isFinite(retryAfter) ? retryAfter : 5) * 1000
+      haltUntil = Date.now() + (Number.isFinite(retryAfter) ? Math.min(Math.max(retryAfter, 0), 30) : 5) * 1000
+      continue
+    }
+    if (response.status >= 500 && attempt < 3) {
+      await sleep(500 * 2 ** attempt)
       continue
     }
     if (!response.ok) throw new OkxError(`OKX HTTP ${response.status} on ${path.split('?')[0]}`)

@@ -168,13 +168,15 @@ export class XauEngine {
 
   // ───────────────────────────── boot sequence ─────────────────────────────
 
-  private async runBoot() {
+  private async runBoot(retry = false) {
     const t0 = Date.now()
     try {
       // Step 0: sockets first; frames are queued until hydration finishes.
       this.setStep(0, 'running')
-      this.business.start()
-      this.public.start()
+      if (!retry) {
+        this.business.start()
+        this.public.start()
+      }
       this.setStep(0, 'done', 'Buffering frames in async queue')
 
       // Step 1 (t = 50ms)
@@ -236,10 +238,8 @@ export class XauEngine {
   }
 
   private async retryBoot() {
-    // Sockets are already open and buffering; rerun REST hydration only.
-    this.business.stop(); this.public.stop()
-    this.queue = []
-    await this.runBoot()
+    // Keep already-connected sockets and their buffered frames while REST hydration retries.
+    await this.runBoot(true)
   }
 
   /** Deterministic `after=` cursor pagination: /market/candles first, /market/history-candles beyond. */
@@ -400,8 +400,8 @@ export class XauEngine {
     if (!Number.isFinite(ts)) return
     const latency = Math.max(0, this.nowSynced() - ts)
     this.exchangeLatency = latency
-    this.latencyStrikes = latency > 1500 ? this.latencyStrikes + 1 : 0
-    if (this.latencyStrikes >= 3) {
+    this.latencyStrikes = latency > 5000 ? this.latencyStrikes + 1 : 0
+    if (this.latencyStrikes >= 10) {
       this.latencyStrikes = 0
       this.staleHalt = true
       this.public.forceReconnect()
@@ -600,8 +600,7 @@ export class XauEngine {
           this.staleHalt = true
           socket.forceReconnect()
         }
-      } else if (idle >= 20_000) socket.sendPing(5000)
-      else if (idle > 5000) socket.sendPing(3000)
+      } else if (idle >= 20_000) socket.sendPing(10_000)
     }
   }
 

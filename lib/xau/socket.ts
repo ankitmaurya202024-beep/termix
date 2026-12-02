@@ -36,6 +36,7 @@ export class OkxSocket {
   private openedOnce = false
   private stopped = false
   private timer: ReturnType<typeof setTimeout> | undefined
+  private handshakeTimer: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly opts: Options) {}
 
@@ -44,6 +45,7 @@ export class OkxSocket {
   stop() {
     this.stopped = true
     clearTimeout(this.timer)
+    clearTimeout(this.handshakeTimer)
     this.ws?.close()
     this.ws = null
     this.state = 'closed'
@@ -57,8 +59,12 @@ export class OkxSocket {
     this.url = this.opts.urls[this.urlIndex % this.opts.urls.length]
     const ws = new WebSocket(this.url)
     this.ws = ws
+    this.handshakeTimer = setTimeout(() => {
+      if (this.ws === ws && ws.readyState === WebSocket.CONNECTING) ws.close()
+    }, 8_000)
     ws.onopen = () => {
       if (this.ws !== ws) return
+      clearTimeout(this.handshakeTimer)
       this.state = 'open'
       this.failures = 0
       this.lastFrameAt = Date.now()
@@ -78,11 +84,12 @@ export class OkxSocket {
     ws.onerror = () => ws.close()
     ws.onclose = () => {
       if (this.ws !== ws) return
+      clearTimeout(this.handshakeTimer)
       this.ws = null
       this.state = 'closed'
       this.opts.onClose()
       if (this.stopped) return
-      // Alternate between the 8443 spec URI and the 443 endpoint OKX is migrating to.
+      // Fall back to the alternate endpoint when a connection attempt fails.
       if (!this.openedOnce || this.failures > 0) this.urlIndex++
       const backoff = Math.min(30_000, 1000 * 2 ** this.failures++)
       this.reconnects++
