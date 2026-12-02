@@ -1,6 +1,7 @@
 import { SCALP_CARD_CONFIG, TFS, TF_MS, type ScalpCardConfig, type Tf } from './constants'
 import { analyzeCandleFill, analyzeClosedCandle, lastClosedIndex } from './candle-intel'
 import { computeSeal, deepFreeze } from './seal'
+import { killzone, type QuantState, type StrategySettings } from './quant'
 import type { CandleFill, CloseIntel, Confluence, Direction, EvalDir, FeedStatus, GateCheck, Grade, IdealSource, IndicatorState, LockedSignal, Outcome, ResolvedSignal, ScalpCard, XBar } from './types'
 
 export type Bbo = { bid: number; ask: number; bid_qty: number; ask_qty: number; spread: number; ts: number }
@@ -92,7 +93,7 @@ const weightedMtf = (evals: Record<Tf, RawEval>, d: EvalDir) => {
 type Levels = { entry: number; ideal: number; ideal_source: IdealSource; sl: number; sl_source: LockedSignal['sl_source']; sl_dist: number; tp1: number; tp2: number; tp3: number; rr_tp1_ideal: number; rr_tp3_ideal: number }
 
 /** Structure stop beyond the signal swing, ideal limit entry from candle-fill logic, targets in R from market entry. */
-function buildLevels(d: Direction, entry: number, atr: number, bars: XBar[], ci: number, fill: CandleFill, cfg: ScalpCardConfig): Levels {
+function buildLevels(d: Direction, entry: number, atr: number, bars: XBar[], ci: number, fill: CandleFill, cfg: ScalpCardConfig, quant: QuantState): Levels {
   const sign = d === 'LONG' ? 1 : -1
   const recent = bars.slice(Math.max(0, ci - 2), ci + 1)
   const swing = d === 'LONG' ? Math.min(...recent.map(b => b.low)) : Math.max(...recent.map(b => b.high))
@@ -110,7 +111,9 @@ function buildLevels(d: Direction, entry: number, atr: number, bars: XBar[], ci:
   const candle50 = sig ? (sig.high + sig.low) / 2 : null
   let ideal = entry - sign * 0.33 * slDist
   let ideal_source: IdealSource = 'RISK_33'
-  if (inBand(fvgEdge)) { ideal = fvgEdge; ideal_source = 'FVG_EDGE' }
+  const blockEdge = d === 'LONG' ? quant.bullBlock?.top : quant.bearBlock?.bottom
+  if (inBand(blockEdge)) { ideal = blockEdge; ideal_source = 'OB_EDGE' }
+  else if (inBand(fvgEdge)) { ideal = fvgEdge; ideal_source = 'FVG_EDGE' }
   else if (inBand(candle50)) { ideal = candle50; ideal_source = 'CANDLE_50' }
   const tp1 = entry + sign * cfg.tp1_r * slDist
   const tp2 = entry + sign * cfg.tp2_r * slDist
@@ -123,8 +126,13 @@ function buildLevels(d: Direction, entry: number, atr: number, bars: XBar[], ci:
   }
 }
 
-function computeGates(args: { tf: Tf; d: EvalDir; feed: FeedStatus; ci: CloseIntel; agree: number; cfg: ScalpCardConfig; aligned: number; wMtf: number; closed: Record<Tf, RawEval>; rsi: number; cf: Confluence; atr: number; spread: number; lv: Levels | null }): GateCheck[] {
-  const { tf, d, feed, ci, agree, cfg, aligned, wMtf, closed, rsi, cf, atr, spread, lv } = args
+function computeGates(args: { tf: Tf; d: EvalDir; feed: FeedStatus; ci: CloseIntel; agree: number; cfg: ScalpCardConfig; aligned: number; wMtf: number; closed: Record<Tf, RawEval>; rsi: number; cf: Confluence; atr: number; spread: number; lv: Levels | null; quant: QuantState; strategy: StrategySettings; nowMs: number }): GateCheck[] {
+  const { tf, d, feed, ci, agree, cfg, aligned, wMtf, closed, rsi, cf, atr, spread, lv, quant, strategy, nowMs } = args
+  const threshold = Math.max(0, Math.min(100, cfg.min_agree_pct + strategy.agreementOffset))
+  const minGrade = strategy.strictness === 'sniper' ? 12 : strategy.strictness === 'institutional' ? 6 : 0
+  const reversal = d === 'LONG' ? cf.pdl_sweep || cf.absorption_bull : d === 'SHORT' ? cf.pdh_sweep || cf.absorption_bear : false
+  const regimePass = quant.ready && ((quant.chop < 61.8 && quant.adx >= 15 && quant.volatilityZ > -2) || reversal) && (!strategy.killzoneOnly || !!killzone(nowMs))
+  const structurePass = quant.ready && isDir(d) && (quant.structure === 'NEUTRAL' || (d === 'LONG' ? !quant.structure.startsWith('BEAR') : !quant.structure.startsWith('BULL')) || reversal)
   const dir = isDir(d) ? d : null
   const nextTf = TFS[TFS.indexOf(tf) + 1]
   const htfPass = !!dir && (nextTf ? closed[nextTf].ready && closed[nextTf].dir !== opposite(dir) : wMtf >= 50)
@@ -137,12 +145,14 @@ function computeGates(args: { tf: Tf; d: EvalDir; feed: FeedStatus; ci: CloseInt
   return [
     { key: 'FEED', label: 'Both sockets LIVE', pass: feed === 'LIVE' },
     { key: 'CLOSE', label: 'Closed candle confirms ≥ 55', pass: !!dir && ci.dir === dir && ci.score >= 55 },
-    { key: 'AGREE', label: `Closed agreement ≥ ${cfg.min_agree_pct}%`, pass: !!dir && agree >= cfg.min_agree_pct },
+    { key: 'AGREE', label: `Closed agreement ≥ ${threshold + minGrade}%`, pass: !!dir && agree >= threshold + minGrade },
     { key: 'MTF', label: '≥ 5/8 TFs aligned on close', pass: !!dir && aligned >= 5 && wMtf >= 55 },
     { key: 'HTF', label: nextTf ? `${SCALP_CARD_CONFIG[nextTf].label} not opposing` : 'HTF weight ≥ 50%', pass: htfPass },
     { key: 'EXHAUST', label: 'No RSI / 2SD exhaustion', pass: exhaustPass },
     { key: 'SPREAD', label: `Spread ≤ ${cfg.max_spread}`, pass: spread > 0 && spread <= cfg.max_spread },
     { key: 'ROOM', label: 'Room to TP1 before PDH/PDL', pass: roomPass },
+    { key: 'REGIME', label: strategy.killzoneOnly ? 'Regime & UTC killzone' : 'ADX / CHOP regime or reversal', pass: regimePass },
+    { key: 'STRUCTURE', label: 'Structure not opposing or reversal', pass: structurePass },
   ]
 }
 
@@ -184,8 +194,10 @@ export function updateAll8ScalpTradeCards(args: {
   cards: Record<Tf, ScalpCard>
   history: ResolvedSignal[]
   nowMs: number
+  quant: Record<Tf, QuantState>
+  strategy: StrategySettings
 }): Consensus {
-  const { bars: allBars, ind: allInd, bbo, confluence: cf, feedStatus, cards, history, nowMs } = args
+  const { bars: allBars, ind: allInd, bbo, confluence: cf, feedStatus, cards, history, nowMs, quant, strategy } = args
   const live = {} as Record<Tf, RawEval>
   const closed = {} as Record<Tf, RawEval>
   const intel = {} as Record<Tf, CloseIntel>
@@ -280,12 +292,12 @@ export function updateAll8ScalpTradeCards(args: {
     // Unlocked: preview levels + gate checklist from the last CLOSED candle.
     const ciIdx = lastClosedIndex(bars)
     const spreadNow = bbo.ask - bbo.bid
-    const lv = isDir(closedDir) ? buildLevels(closedDir, closedDir === 'LONG' ? bbo.ask : bbo.bid, ind.atr14, bars, ciIdx, fill, cfg) : null
+    const lv = isDir(closedDir) ? buildLevels(closedDir, closedDir === 'LONG' ? bbo.ask : bbo.bid, ind.atr14, bars, ciIdx, fill, cfg, quant[tf]) : null
     card.preview = lv ? { entry: lv.entry, ideal: lv.ideal, ideal_source: lv.ideal_source, sl: lv.sl, tp1: lv.tp1, tp2: lv.tp2, tp3: lv.tp3 } : null
     const rsiClosed = rsiFrom(ind.avg_gain, ind.avg_loss)
-    card.gates = computeGates({ tf, d: closedDir, feed: feedStatus, ci, agree: closedAgree, cfg, aligned: closedMtf.aligned.length, wMtf: closedMtf.pct, closed: resolvedClosed, rsi: rsiClosed, cf, atr: ind.atr14, spread: spreadNow, lv })
+    card.gates = computeGates({ tf, d: closedDir, feed: feedStatus, ci, agree: closedAgree, cfg, aligned: closedMtf.aligned.length, wMtf: closedMtf.pct, closed: resolvedClosed, rsi: rsiClosed, cf, atr: ind.atr14, spread: spreadNow, lv, quant: quant[tf], strategy, nowMs })
     card.gates_passed = card.gates.filter(g => g.pass).length
-    card.candidate_grade = isDir(closedDir) ? gradeFor(closedAgree, cfg.min_agree_pct) : null
+    card.candidate_grade = isDir(closedDir) ? gradeFor(closedAgree, Math.max(0, Math.min(100, cfg.min_agree_pct + strategy.agreementOffset))) : null
 
     if (card.cooldown_bars_remaining > 0) { card.lock_state = 'EXPIRED_COOLDOWN'; card.status = 'COOLDOWN'; continue }
     card.lock_state = 'SCANNING'
@@ -303,7 +315,7 @@ export function updateAll8ScalpTradeCards(args: {
     }
 
     const d: Direction = closedDir
-    const grade = gradeFor(closedAgree, cfg.min_agree_pct)
+    const grade = gradeFor(closedAgree, Math.max(0, Math.min(100, cfg.min_agree_pct + strategy.agreementOffset)))
     const fields = {
       signal_id: `XAU-${cfg.label}-${d[0]}-${ci.bar_ts}`,
       timeframe: tf,

@@ -1,8 +1,8 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { ArrowDownRight, ArrowUpRight, ChevronRight, CircleHelp, Crosshair, Gauge, Gem, LayoutDashboard, LockKeyhole, ScanLine, ShieldCheck, TriangleAlert, Waves } from 'lucide-react'
+import { ArrowDownRight, ArrowUpRight, ChevronRight, CircleHelp, Crosshair, Gauge, Gem, LayoutDashboard, LockKeyhole, ScanLine, Settings2, ShieldCheck, TriangleAlert, Waves, BarChart3 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -19,15 +19,20 @@ import { LiquidityPanel, MatrixPanel, VwapPanel } from './flow-panels'
 import { DiagnosticsPanel, HistoryPanel, TapePanel, TelemetryPanel } from './telemetry-panels'
 import { MethodologyDialog } from './methodology-dialog'
 import { CandleFillPanel, CloseIntelPanel } from './candle-intel-panel'
+import { APlusRadar, QuantDesk } from './quant-panels'
+import { SettingsDialog } from './settings-dialog'
+import { DEFAULT_STRATEGY, type StrategySettings } from '@/lib/xau/quant'
+import { updateStrategy } from '@/lib/xau/engine'
 
 const PriceChart = dynamic(() => import('./price-chart').then(m => m.PriceChart), { ssr: false, loading: () => <div className="terminal-panel chart-panel"><div className="panel-heading">PRICE ACTION</div><div className="flex flex-1 items-center justify-center text-xs text-muted-foreground">Loading chart engine…</div></div> })
 
-type View = 'terminal' | 'cards' | 'intel' | 'flow' | 'diagnostics'
+type View = 'terminal' | 'cards' | 'intel' | 'flow' | 'quant' | 'diagnostics'
 const views = [
   { id: 'terminal', label: 'Terminal', icon: LayoutDashboard },
   { id: 'cards', label: 'Scalp cards', icon: Crosshair },
   { id: 'intel', label: 'Close intel', icon: ScanLine },
   { id: 'flow', label: 'Order flow', icon: Waves },
+  { id: 'quant', label: 'Quant desk', icon: BarChart3 },
   { id: 'diagnostics', label: 'Diagnostics', icon: Gauge },
 ] as const
 
@@ -39,7 +44,29 @@ export function Terminal() {
   const [tf, setTf] = useState<Tf>('5m')
   const [view, setView] = useState<View>('terminal')
   const [methodology, setMethodology] = useState(false)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [strategy, setStrategy] = useState<StrategySettings>(DEFAULT_STRATEGY)
+  const audio = useRef<AudioContext | null>(null)
+  const seenLocks = useRef<Set<string> | null>(null)
   const s = useXauEngine()
+  const changeStrategy = (next: StrategySettings) => {
+    if (next.sound && !strategy.sound) {
+      try { audio.current ??= new AudioContext(); void audio.current.resume() } catch { /* Audio is optional. */ }
+    }
+    setStrategy(next)
+  }
+  const engineReady = !!s
+  useEffect(() => { if (engineReady) updateStrategy(strategy) }, [engineReady, strategy])
+  useEffect(() => {
+    if (!s) return
+    const ids = TFS.map(tf => s.cards[tf].locked_signal).filter(sig => sig?.grade === 'A+').map(sig => sig!.signal_id)
+    if (seenLocks.current && strategy.sound && ids.some(id => !seenLocks.current!.has(id)) && audio.current) {
+      const ctx = audio.current, oscillator = ctx.createOscillator(), gain = ctx.createGain()
+      oscillator.frequency.value = 880; gain.gain.setValueAtTime(0.08, ctx.currentTime); gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35)
+      oscillator.connect(gain); gain.connect(ctx.destination); oscillator.start(); oscillator.stop(ctx.currentTime + 0.35)
+    }
+    seenLocks.current = new Set(ids)
+  }, [s, strategy.sound])
 
   const cards = s?.cards ?? EMPTY_CARDS
   const consensus = s?.consensus ?? EMPTY_CONSENSUS
@@ -56,7 +83,7 @@ export function Terminal() {
   const countdown = left === null ? '—' : `${String(Math.floor(left / 60)).padStart(2, '0')}:${String(left % 60).padStart(2, '0')}`
 
   const cardGrid = <section aria-label="8-timeframe scalp trade matrix" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-    {TFS.map(k => <ScalpCardView key={k} card={cards[k]} nowMs={now} active={k === tf} onSelect={() => setTf(k)} />)}
+    {TFS.map(k => <ScalpCardView key={k} card={cards[k]} nowMs={now} active={k === tf} onSelect={() => setTf(k)} strategy={strategy} ctVal={s?.ctVal ?? 0} />)}
   </section>
 
   return <div className="terminal-app">
@@ -69,6 +96,7 @@ export function Terminal() {
         <Badge variant="outline" className={cn('h-6 gap-1.5 rounded border-border text-[9px] font-normal', live ? 'bg-positive/5 text-positive' : 'bg-primary/5 text-primary')}><StatusDot live={live} />{feed}</Badge>
         <div className="hidden text-right font-mono md:block"><div className="text-[11px] text-foreground">{utcTime(now)} <span className="text-muted-foreground">UTC</span></div><div className="mt-1 text-[8px] text-muted-foreground">CLOCK-SYNCED · {s ? `${s.clockOffsetMs}ms` : SYNCING}</div></div>
         <span className="hidden h-5 border-l border-border sm:block" />
+        <Button size="icon-sm" variant="ghost" onClick={() => setSettingsOpen(true)} aria-label="Strategy settings" className="text-muted-foreground"><Settings2 className="size-4!" /></Button>
         <Button size="icon-sm" variant="ghost" onClick={() => setMethodology(true)} aria-label="Read methodology" className="text-muted-foreground"><CircleHelp className="size-4!" /></Button>
       </div>
     </header>
@@ -79,7 +107,7 @@ export function Terminal() {
       <div className="workspace-shell">
         <nav className="workspace-nav" aria-label="Terminal sections">
           <div className="flex min-w-0 items-stretch gap-5 overflow-x-auto sm:gap-7">{views.map(item => <button key={item.id} onClick={() => setView(item.id)} aria-current={view === item.id ? 'page' : undefined} className={cn('workspace-tab', view === item.id && 'active')}><item.icon className="size-3" />{item.label}{item.id === 'terminal' && <span className="ml-1 hidden rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[8px] text-primary sm:inline">LIVE</span>}</button>)}</div>
-          <div className="ml-auto hidden shrink-0 items-center gap-2 pl-4 text-[9px] text-muted-foreground lg:flex"><LockKeyhole className="size-3 text-primary" />Immutable Close-Candle Signal Lock<Badge variant="outline" className="ml-2 h-4 rounded border-border px-1 text-[8px] text-muted-foreground">v18.0</Badge></div>
+          <div className="ml-auto hidden shrink-0 items-center gap-2 pl-4 text-[9px] text-muted-foreground lg:flex"><LockKeyhole className="size-3 text-primary" />Immutable Close-Candle Signal Lock<Badge variant="outline" className="ml-2 h-4 rounded border-border px-1 text-[8px] text-muted-foreground">v20.0</Badge></div>
         </nav>
         <main id="workspace" className="workspace-content">
           <div className="instrument-strip">
@@ -96,13 +124,15 @@ export function Terminal() {
           {s && (s.error || feed === 'STALE_HALT' || feed === 'RECONNECTING') && <Alert className="mb-4 border-primary/20 bg-primary/5 text-primary"><TriangleAlert /><AlertTitle className="text-xs">{feed === 'STALE_HALT' ? 'Feed halted: stale telemetry' : feed === 'RECONNECTING' ? 'Reconnecting to OKX' : 'OKX request issue'}</AlertTitle><AlertDescription className="text-[11px]">{s.error ?? 'New locks are blocked until both sockets are LIVE. Gap healing runs automatically after reconnect.'}</AlertDescription></Alert>}
 
           <div className="flex flex-col gap-4">
+            {(view === 'terminal' || view === 'cards' || view === 'quant') && <APlusRadar s={s} onSelect={setTf} />}
+            {view === 'quant' && <QuantDesk s={s} />}
             {(view === 'terminal' || view === 'cards') && <ConsensusBar consensus={consensus} cards={cards} active={tf} onSelect={setTf} />}
             {view === 'terminal' && <>
               <div className="primary-grid">
                 <PriceChart bars={s?.bars[tf] ?? []} tf={tf} onTfChange={setTf} live={live} tick={s?.tickSz ?? 0} confluence={confluence} locked={focus.locked_signal} trailSl={focus.dynamic_trail_sl} preview={focus.preview} fill={focus.fill} />
                 <div className="flex flex-col gap-2">
                   <div className="eyebrow">ACTIVE TIMEFRAME · {TF_LABEL[tf]}</div>
-                  <ScalpCardView card={focus} nowMs={now} active large />
+                  <ScalpCardView card={focus} nowMs={now} active large strategy={strategy} ctVal={s?.ctVal ?? 0} />
                   {focus.locked_signal && <div className="rounded-md border border-border bg-card p-3">
                     <div className="mb-2 text-[8px] tracking-wider text-muted-foreground">LOCKED TF SNAPSHOT (READ-ONLY)</div>
                     <div className="grid grid-cols-4 gap-1">{focus.locked_signal.locked_tf_snapshot.map(row => <div key={row.tf} className="rounded border border-border px-1 py-1 text-center font-mono text-[9px]"><div className="text-muted-foreground">{TF_LABEL[row.tf]}</div><div className={row.dir === 'LONG' ? 'text-positive' : row.dir === 'SHORT' ? 'text-negative' : 'text-muted-foreground'}>{row.dir === 'NEUTRAL' || row.dir === 'SYNCING' ? '—' : row.dir[0]} {row.intra_pct.toFixed(0)}</div></div>)}</div>
@@ -118,7 +148,7 @@ export function Terminal() {
             {view === 'cards' && <>{cardGrid}{s && <HistoryPanel s={s} />}</>}
             {view === 'intel' && <>
               <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]"><CloseIntelPanel cards={cards} active={tf} onSelect={setTf} /><CandleFillPanel card={focus} /></div>
-              <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"><ScalpCardView card={focus} nowMs={now} active large />{s && <HistoryPanel s={s} />}</div>
+              <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"><ScalpCardView card={focus} nowMs={now} active large strategy={strategy} ctVal={s?.ctVal ?? 0} />{s && <HistoryPanel s={s} />}</div>
             </>}
             {view === 'flow' && <>
               <div className="secondary-grid !my-0"><LiquidityPanel c={confluence} /><VwapPanel c={confluence} /><MatrixPanel c={confluence} /></div>
@@ -132,10 +162,11 @@ export function Terminal() {
         </main>
         <footer className="status-footer">
           <div className="flex flex-wrap items-center gap-4"><span className="flex items-center gap-1.5"><StatusDot live={live} /><span className={live ? 'text-positive' : 'text-primary'}>{feed}</span></span><span className="hidden sm:inline">OKX V5 · XAU-USDT-SWAP</span><span className="hidden lg:inline">business + public WS · zero polling</span><span className="hidden xl:inline">1m · 3m · 5m · 15m · 30m · 1H · 2H · 4H</span></div>
-          <span className="hidden items-center gap-1.5 sm:flex"><ShieldCheck className="size-3" />No API keys · no synthetic data<span className="mx-2 text-border">|</span><span className="text-primary">OMNISCIENT v18</span></span>
+          <span className="hidden items-center gap-1.5 sm:flex"><ShieldCheck className="size-3" />Public OKX data · historical flow partly estimated<span className="mx-2 text-border">|</span><span className="text-primary">OMNISCIENT v20</span></span>
         </footer>
       </div>
     </div>
     <MethodologyDialog open={methodology} onOpenChange={setMethodology} />
+    <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={strategy} onChange={changeStrategy} />
   </div>
 }

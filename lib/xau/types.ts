@@ -84,10 +84,10 @@ export type CandleFill = {
   prev_candle_mid_filled: boolean
 }
 
-export type GateKey = 'FEED' | 'CLOSE' | 'AGREE' | 'MTF' | 'HTF' | 'EXHAUST' | 'SPREAD' | 'ROOM'
+export type GateKey = 'FEED' | 'CLOSE' | 'AGREE' | 'MTF' | 'HTF' | 'EXHAUST' | 'SPREAD' | 'ROOM' | 'REGIME' | 'STRUCTURE'
 export type GateCheck = { key: GateKey; label: string; pass: boolean }
 export type Grade = 'A+' | 'A' | 'B'
-export type IdealSource = 'FVG_EDGE' | 'CANDLE_50' | 'RISK_33'
+export type IdealSource = 'OB_EDGE' | 'FVG_EDGE' | 'CANDLE_50' | 'RISK_33'
 export type IdealState = 'PENDING' | 'FILLED' | 'MISSED'
 
 export type LockedSignal = {

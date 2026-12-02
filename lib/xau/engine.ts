@@ -7,6 +7,7 @@ import { loadTodayFlow, persistClosed1m, pruneOldFlow } from './ring-buffer'
 import { emptyCard, onCardBarClose, updateAll8ScalpTradeCards, type Bbo, type Consensus } from './scalp-cards'
 import { loadLocks, saveLocks, type PersistedCard } from './seal'
 import { OkxSocket } from './socket'
+import { computeQuant, DEFAULT_STRATEGY, emptyQuant, type QuantState, type StrategySettings } from './quant'
 import { emptyFlow, type Confluence, type FeedStatus, type Flow, type IndicatorState, type Liquidation, type OkxTrade, type ResolvedSignal, type ScalpCard, type TapePrint, type XBar } from './types'
 
 type Msg = { arg?: { channel?: string; instId?: string; instType?: string }; data?: unknown[]; event?: string; msg?: string; code?: string }
@@ -48,6 +49,7 @@ export type EngineSnapshot = {
   liquidations: Liquidation[]
   bars: Record<Tf, XBar[]>
   indicators: Record<Tf, IndicatorState>
+  quant: Record<Tf, QuantState>
 }
 
 const EMPTY_CONSENSUS: Consensus = { global_aligned_count: 0, global_dir: 'SYNCING', global_signal_agreement_pct: 0, bull_tfs: 0, bear_tfs: 0, ready_tfs: 0 }
@@ -58,6 +60,11 @@ export class XauEngine {
   private preBoot = perTf<Flow>(emptyFlow)
   private bootBarTs = perTf(() => -1)
   private ind = perTf<IndicatorState>(emptyIndicators)
+  private quant = perTf<QuantState>(emptyQuant)
+  private quantBar = perTf(() => -1)
+  private strategy: StrategySettings = { ...DEFAULT_STRATEGY }
+
+  setStrategy = (strategy: StrategySettings) => { this.strategy = { ...strategy }; this.recompute(true) }
   private cards = perTf<ScalpCard>(emptyCard)
   private history: ResolvedSignal[] = []
   private bbo: Bbo = { bid: 0, ask: 0, bid_qty: 0, ask_qty: 0, spread: 0, ts: 0 }
@@ -649,13 +656,17 @@ export class XauEngine {
   private recompute(forceConfluence: boolean) {
     if (!this.hydrated) return
     const now = this.nowSynced()
-    for (const tf of TFS) projectLive(this.ind[tf], this.bars[tf].at(-1))
+    for (const tf of TFS) {
+      projectLive(this.ind[tf], this.bars[tf].at(-1))
+      const lastClosed = this.bars[tf].findLast(b => b.is_closed)
+      if (lastClosed && lastClosed.ts !== this.quantBar[tf]) { this.quant[tf] = computeQuant(this.bars[tf]); this.quantBar[tf] = lastClosed.ts }
+    }
     if (forceConfluence || now - this.confluenceAt > 250) {
       const price = this.bars['1m'].at(-1)?.close ?? 0
       this.confluence = computeConfluence(this.bars, this.ind, price, now, classifyOi(this.oiSamples, now))
       this.confluenceAt = now
     }
-    this.consensus = updateAll8ScalpTradeCards({ bars: this.bars, ind: this.ind, bbo: this.bbo, confluence: this.confluence, feedStatus: this.feedStatus(), cards: this.cards, history: this.history, nowMs: now })
+    this.consensus = updateAll8ScalpTradeCards({ bars: this.bars, ind: this.ind, bbo: this.bbo, confluence: this.confluence, feedStatus: this.feedStatus(), cards: this.cards, history: this.history, nowMs: now, quant: this.quant, strategy: this.strategy })
     this.persistLocksIfChanged()
     this.scheduleEmit()
   }
@@ -705,6 +716,7 @@ export class XauEngine {
       liquidations: [...this.liquidations],
       bars: perTf(tf => { const list = this.bars[tf]; return list.length ? [...list.slice(0, -1), { ...list[list.length - 1] }] : [] }),
       indicators: perTf(tf => ({ ...this.ind[tf] })),
+      quant: perTf(tf => ({ ...this.quant[tf] })),
     }
   }
 }
@@ -719,6 +731,8 @@ export function acquireEngine() {
   refs++
   return shared
 }
+
+export function updateStrategy(strategy: StrategySettings) { shared?.setStrategy(strategy) }
 
 export function releaseEngine() {
   refs = Math.max(0, refs - 1)

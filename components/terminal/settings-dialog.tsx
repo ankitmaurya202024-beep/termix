@@ -1,0 +1,14 @@
+'use client'
+
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import type { StrategySettings } from '@/lib/xau/quant'
+
+export function SettingsDialog({ open, onOpenChange, settings, onChange }: { open: boolean; onOpenChange: (v: boolean) => void; settings: StrategySettings; onChange: (v: StrategySettings) => void }) {
+  const update = (patch: Partial<StrategySettings>) => onChange({ ...settings, ...patch })
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="max-h-[85svh] overflow-y-auto border border-border bg-card p-6 sm:max-w-lg"><DialogHeader><DialogTitle>Strategy & risk desk</DialogTitle><DialogDescription>Settings apply to future close decisions, not existing sealed locks. They reset when this page is refreshed.</DialogDescription></DialogHeader>
+    <div className="flex flex-col gap-4 text-xs"><label className="flex flex-col gap-1.5">Lock strictness<select value={settings.strictness} onChange={e => update({ strictness: e.target.value as StrategySettings['strictness'] })} className="rounded border border-border bg-background p-2"><option value="sniper">A+ sniper only</option><option value="institutional">Institutional A / A+</option><option value="standard">Standard</option></select></label>
+      <label className="flex flex-col gap-1.5">Agreement threshold offset (percentage points)<input type="number" min="-20" max="20" step="1" value={settings.agreementOffset} onChange={e => update({ agreementOffset: Math.max(-20, Math.min(20, Number(e.target.value) || 0)) })} className="rounded border border-border bg-background p-2" /></label>
+      <div className="grid grid-cols-2 gap-3"><label className="flex flex-col gap-1.5">Account equity (USD)<input type="number" min="0" step="100" value={settings.equity} onChange={e => update({ equity: Math.max(0, Number(e.target.value) || 0) })} className="rounded border border-border bg-background p-2" /></label><label className="flex flex-col gap-1.5">Risk per trade (%)<input type="number" min="0" max="100" step="0.1" value={settings.riskPct} onChange={e => update({ riskPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)) })} className="rounded border border-border bg-background p-2" /></label></div>
+      <label className="flex items-center gap-2"><input type="checkbox" checked={settings.killzoneOnly} onChange={e => update({ killzoneOnly: e.target.checked })} />Only lock during defined UTC killzones</label><label className="flex items-center gap-2"><input type="checkbox" checked={settings.sound} onChange={e => update({ sound: e.target.checked })} />Play a chime on new A+ locks</label>
+      <p className="text-[10px] leading-relaxed text-muted-foreground">Sizing is illustrative, excludes fees and slippage, and is not an order. Verify contract specifications and lot size on OKX before trading.</p></div></DialogContent></Dialog>
+}

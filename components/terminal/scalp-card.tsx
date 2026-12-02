@@ -6,6 +6,8 @@ import { SCALP_CARD_CONFIG, TF_LABEL } from '@/lib/xau/constants'
 import { dirTone, elapsed, num, pct, px, SYNCING, tone, utcTime } from '@/lib/xau/format'
 import type { ScalpCard as Card, IdealSource, IdealState } from '@/lib/xau/types'
 import { cn } from '@/lib/utils'
+import { DEFAULT_STRATEGY, type StrategySettings } from '@/lib/xau/quant'
+import { RiskDesk } from './risk-desk'
 
 export function stateLabel(card: Card) {
   const d = card.locked_signal?.direction
@@ -19,7 +21,7 @@ export function stateLabel(card: Card) {
   }
 }
 
-const IDEAL_SOURCE: Record<IdealSource, string> = { FVG_EDGE: 'FVG edge', CANDLE_50: 'Candle 50%', RISK_33: '33% risk' }
+const IDEAL_SOURCE: Record<IdealSource, string> = { OB_EDGE: 'Order block edge', FVG_EDGE: 'FVG edge', CANDLE_50: 'Candle 50%', RISK_33: '33% risk' }
 const IDEAL_STATE: Record<IdealState, { label: string; cls: string }> = {
   PENDING: { label: 'LIMIT PENDING', cls: 'text-primary' },
   FILLED: { label: 'FILLED', cls: 'text-positive' },
@@ -42,8 +44,9 @@ function GradeBadge({ grade }: { grade: string | null | undefined }) {
   return <span className={cn('rounded border px-1 py-0.5 font-mono text-[9px] font-semibold', grade === 'A+' ? 'border-primary/50 bg-primary/15 text-primary' : grade === 'A' ? 'border-primary/30 text-primary/90' : 'border-border text-muted-foreground')} title="Signal grade from agreement headroom above the lock threshold">{grade}</span>
 }
 
-function AgreementMeter({ card, large }: { card: Card; large?: boolean }) {
+function AgreementMeter({ card, large, strategy }: { card: Card; large?: boolean; strategy: StrategySettings }) {
   const cfg = SCALP_CARD_CONFIG[card.tf]
+  const threshold = Math.max(0, Math.min(100, cfg.min_agree_pct + strategy.agreementOffset)) + (strategy.strictness === 'sniper' ? 12 : strategy.strictness === 'institutional' ? 6 : 0)
   const sig = card.locked_signal
   const ready = card.lock_state !== 'SYNCING'
   const confirmed = sig ? sig.locked_agreement_pct : card.closed_agreement_pct
@@ -62,11 +65,11 @@ function AgreementMeter({ card, large }: { card: Card; large?: boolean }) {
           <div className={cn('font-mono tabular-nums', large ? 'text-lg' : 'text-xs')}>{ready ? pct(card.live_agreement_pct) : '—'}{sig && <span className={cn('ml-1 text-[10px]', tone(card.agreement_drift_pct))}>{pct(card.agreement_drift_pct, 1, true)}</span>}</div>
         </div>
       </div>
-      <div className="text-right text-[9px] text-muted-foreground"><div>Lock ≥ {cfg.min_agree_pct}%</div><div className={cn('font-mono', dirTone(dir))}>{ready ? dir : '—'}</div></div>
+      <div className="text-right text-[9px] text-muted-foreground"><div>{sig ? 'Current lock' : 'Lock'} ≥ {threshold}%</div><div className={cn('font-mono', dirTone(dir))}>{ready ? dir : '—'}</div></div>
     </div>
     <div className="relative h-1.5 overflow-hidden rounded-full bg-muted" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={ready ? confirmed : 0} aria-label={`${TF_LABEL[card.tf]} close-confirmed signal agreement`}>
       <div className={cn('h-full rounded-full transition-[width] duration-300', fill)} style={{ width: `${ready ? Math.min(100, confirmed) : 0}%` }} />
-      <span className="absolute top-0 h-full w-px bg-foreground/70" style={{ left: `${cfg.min_agree_pct}%` }} aria-hidden="true" />
+      <span className="absolute top-0 h-full w-px bg-foreground/70" style={{ left: `${Math.min(100, threshold)}%` }} aria-hidden="true" />
     </div>
     <div className="grid grid-cols-3 gap-1 font-mono text-[9px] text-muted-foreground">
       <span>Intra {ready ? (sig ? sig.locked_intra_pct : card.closed_intra_pct).toFixed(0) : '—'}</span>
@@ -95,7 +98,7 @@ function Gates({ card, large }: { card: Card; large?: boolean }) {
   </div>
 }
 
-export function ScalpCardView({ card, nowMs, active, onSelect, large }: { card: Card; nowMs: number; active?: boolean; onSelect?: () => void; large?: boolean }) {
+export function ScalpCardView({ card, nowMs, active, onSelect, large, strategy = DEFAULT_STRATEGY, ctVal = 0 }: { card: Card; nowMs: number; active?: boolean; onSelect?: () => void; large?: boolean; strategy?: StrategySettings; ctVal?: number }) {
   const cfg = SCALP_CARD_CONFIG[card.tf]
   const sig = card.locked_signal
   const pv = card.preview
@@ -116,7 +119,7 @@ export function ScalpCardView({ card, nowMs, active, onSelect, large }: { card: 
       <span className="truncate text-primary/80" title={`Locked ${utcTime(sig.locked_at_ms)} UTC`}>{sig.signal_id}</span>
       <span className={cn('flex shrink-0 items-center gap-1', card.seal_ok ? 'text-positive' : 'text-negative')} title={`Integrity seal ${sig.seal}`}>{card.seal_ok ? <ShieldCheck className="size-3" aria-hidden="true" /> : <ShieldAlert className="size-3" aria-hidden="true" />}{sig.seal.slice(0, 8)}</span>
     </div>}
-    <AgreementMeter card={card} large={large} />
+    <AgreementMeter card={card} large={large} strategy={strategy} />
     <div className="border-t border-border pt-1.5">
       {sig ? <>
         <Level label="Entry (frozen at close)" value={sig.entry_price} tint="text-primary" />
@@ -138,6 +141,7 @@ export function ScalpCardView({ card, nowMs, active, onSelect, large }: { card: 
       </>}
     </div>
     <Gates card={card} large={large} />
+    <RiskDesk card={card} strategy={strategy} ctVal={ctVal} />
     {(sig || ci) && <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[9px] text-muted-foreground">
       <span className="text-[8px] tracking-wider">{sig ? 'SIGNAL CANDLE' : 'LAST CLOSE'}</span>
       <span className={dirTone((sig?.close_snapshot.pattern ?? ci?.pattern ?? '').startsWith('BULL') ? 'LONG' : (sig?.close_snapshot.pattern ?? ci?.pattern ?? '').startsWith('BEAR') ? 'SHORT' : '')}>{(sig?.close_snapshot.pattern ?? ci?.pattern ?? '').replace('_', ' ')}</span>
@@ -157,6 +161,5 @@ export function ScalpCardView({ card, nowMs, active, onSelect, large }: { card: 
     </div>}
   </>
   const className = cn('flex flex-col gap-2.5 rounded-md border bg-card p-3 text-left transition-colors', active ? 'border-primary/50' : 'border-border hover:border-primary/30', sig?.direction === 'LONG' && 'shadow-[inset_2px_0_0_var(--positive)]', sig?.direction === 'SHORT' && 'shadow-[inset_2px_0_0_var(--negative)]')
-  if (!onSelect) return <div className={className}>{body}</div>
-  return <button type="button" onClick={onSelect} aria-pressed={active} aria-label={`Focus ${cfg.label} scalp trade card`} className={className}>{body}</button>
+  return <div className={className}>{body}{onSelect && <button type="button" onClick={onSelect} aria-pressed={active} className="mt-1 text-left text-[10px] text-primary hover:underline">Focus {cfg.label} chart</button>}</div>
 }
