@@ -211,7 +211,7 @@ export function updateAll8ScalpTradeCards(args: {
     const ci = lastClosedIndex(bars)
     intel[tf] = analyzeClosedCandle(bars, ind, TF_MS[tf])
     fills[tf] = analyzeCandleFill(bars, ind.atr14, bars.at(-1)?.close ?? 0)
-    if (bars.length < 50 || ci < 5 || !ind.ready || bbo.bid <= 0 || bbo.ask <= 0 || cf.utc_vwap === null) { live[tf] = NOT_READY; closed[tf] = NOT_READY; continue }
+    if (bars.length < 50 || ci < 5 || !ind.ready || bbo.bid <= 0 || bbo.ask <= 0 || cf.utc_vwap === null || !bars.slice(ci - 4, ci + 1).every(b => b.flow_complete) || !bars.slice(-5).every(b => b.flow_complete)) { live[tf] = NOT_READY; closed[tf] = NOT_READY; continue }
     live[tf] = scoreCandle({ bars, idx: bars.length - 1, ema9: ind.live_ema9, ema20: ind.live_ema20, ema50: ind.live_ema50, atr: ind.live_atr14, rsi: ind.live_rsi14, cf, bbo, cfg })
     closed[tf] = scoreCandle({ bars, idx: ci, ema9: ind.ema9, ema20: ind.ema20, ema50: ind.ema50, atr: ind.atr14, rsi: rsiFrom(ind.avg_gain, ind.avg_loss), cf, bbo, cfg })
   }
@@ -262,6 +262,7 @@ export function updateAll8ScalpTradeCards(args: {
     })
 
     if (card.is_locked && card.locked_signal) {
+      if (feedStatus !== 'LIVE') { card.last_eval_note = 'Feed unavailable — lock tracking paused until fresh market data returns'; continue }
       const sig = card.locked_signal
       const d = sig.direction
       const execPx = d === 'LONG' ? bbo.bid : bbo.ask

@@ -106,7 +106,7 @@ export function Terminal() {
       </aside>
       <div className="workspace-shell">
         <nav className="workspace-nav" aria-label="Terminal sections">
-          <div className="flex min-w-0 items-stretch gap-5 overflow-x-auto sm:gap-7">{views.map(item => <button key={item.id} onClick={() => setView(item.id)} aria-current={view === item.id ? 'page' : undefined} className={cn('workspace-tab', view === item.id && 'active')}><item.icon className="size-3" />{item.label}{item.id === 'terminal' && <span className="ml-1 hidden rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[8px] text-primary sm:inline">LIVE</span>}</button>)}</div>
+          <div className="flex min-w-0 items-stretch gap-5 overflow-x-auto sm:gap-7">{views.map(item => <button key={item.id} onClick={() => setView(item.id)} aria-current={view === item.id ? 'page' : undefined} className={cn('workspace-tab', view === item.id && 'active')}><item.icon className="size-3" />{item.label}{item.id === 'terminal' && <span className="ml-1 hidden rounded bg-primary/12 px-1.5 py-0.5 font-mono text-[8px] text-primary sm:inline">{feed}</span>}</button>)}</div>
           <div className="ml-auto hidden shrink-0 items-center gap-2 pl-4 text-[9px] text-muted-foreground lg:flex"><LockKeyhole className="size-3 text-primary" />Immutable Close-Candle Signal Lock<Badge variant="outline" className="ml-2 h-4 rounded border-border px-1 text-[8px] text-muted-foreground">v20.0</Badge></div>
         </nav>
         <main id="workspace" className="workspace-content">
@@ -121,7 +121,9 @@ export function Terminal() {
             <div className="ml-auto shrink-0 text-right"><div className="text-[9px] text-muted-foreground">NEXT {TF_LABEL[tf]} CLOSE</div><div className="mt-1 font-mono text-sm text-primary">{countdown}</div></div>
           </div>
 
-          {s && (s.error || feed === 'STALE_HALT' || feed === 'RECONNECTING') && <Alert className="mb-4 border-primary/20 bg-primary/5 text-primary"><TriangleAlert /><AlertTitle className="text-xs">{feed === 'STALE_HALT' ? 'Feed halted: stale telemetry' : feed === 'RECONNECTING' ? 'Reconnecting to OKX' : 'OKX request issue'}</AlertTitle><AlertDescription className="text-[11px]">{s.error ?? 'New locks are blocked until both sockets are LIVE. Gap healing runs automatically after reconnect.'}</AlertDescription></Alert>}
+          {s && (s.error || feed === 'STALE_HALT' || feed === 'RECONNECTING') && <Alert className="mb-4 border-primary/20 bg-primary/5 text-primary"><TriangleAlert /><AlertTitle className="text-xs">{feed === 'STALE_HALT' ? 'Feed halted: stale telemetry' : feed === 'RECONNECTING' ? 'Reconnecting to OKX' : 'OKX request issue'}</AlertTitle><AlertDescription className="text-[11px]">{s.error ?? 'New locks are blocked until the sockets and current quotes are fresh. Gap healing runs automatically after reconnect.'}</AlertDescription></Alert>}
+
+          <p className="mb-4 rounded border border-border bg-card px-3 py-2 text-[10px] leading-relaxed text-muted-foreground">Only complete observed OKX trade flow is used for delta and signals. Missing history remains unavailable; higher timeframes may need hours of uninterrupted coverage. VWAP and volume profile are candle-based approximations.</p>
 
           <div className="flex flex-col gap-4">
             {(view === 'terminal' || view === 'cards' || view === 'quant') && <APlusRadar s={s} onSelect={setTf} />}
@@ -161,8 +163,8 @@ export function Terminal() {
           <div className="workspace-disclaimer"><ShieldCheck className="size-3 shrink-0 text-primary" /><p>Signal Agreement is a rule-based factor count confirmed on candle close, not a probability of profit or a guarantee of accuracy. This terminal does not place trades. Trade only with capital you can afford to lose.</p><button onClick={() => setMethodology(true)} className="ml-auto shrink-0 text-primary hover:underline">Methodology <span aria-hidden="true">↗</span></button></div>
         </main>
         <footer className="status-footer">
-          <div className="flex flex-wrap items-center gap-4"><span className="flex items-center gap-1.5"><StatusDot live={live} /><span className={live ? 'text-positive' : 'text-primary'}>{feed}</span></span><span className="hidden sm:inline">OKX V5 · XAU-USDT-SWAP</span><span className="hidden lg:inline">business + public WS · zero polling</span><span className="hidden xl:inline">1m · 3m · 5m · 15m · 30m · 1H · 2H · 4H</span></div>
-          <span className="hidden items-center gap-1.5 sm:flex"><ShieldCheck className="size-3" />Public OKX data · historical flow partly estimated<span className="mx-2 text-border">|</span><span className="text-primary">OMNISCIENT v20</span></span>
+          <div className="flex flex-wrap items-center gap-4"><span className="flex items-center gap-1.5"><StatusDot live={live} /><span className={live ? 'text-positive' : 'text-primary'}>{feed}</span></span><span className="hidden sm:inline">OKX V5 · XAU-USDT-SWAP</span><span className="hidden lg:inline">business + public WS · REST recovery</span><span className="hidden xl:inline">1m · 3m · 5m · 15m · 30m · 1H · 2H · 4H</span></div>
+          <span className="hidden items-center gap-1.5 sm:flex"><ShieldCheck className="size-3" />Public OKX data · signals require complete trade coverage<span className="mx-2 text-border">|</span><span className="text-primary">OMNISCIENT v20</span></span>
         </footer>
       </div>
     </div>

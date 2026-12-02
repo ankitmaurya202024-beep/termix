@@ -54,7 +54,7 @@ export function MatrixPanel({ c }: { c: Confluence }) {
   return <Panel title="1m–4H delta & trend matrix" icon={<Grid3x3 className="size-3.5" />} action={<span className={cn('font-mono text-[9px] font-normal', biasTone)}>{c.terminal_bias}</span>}>
     <div className="overflow-x-auto">
       <table className="w-full text-[10px]">
-        <caption className="sr-only">Five-bar Solution-A delta and EMA20 position per timeframe</caption>
+        <caption className="sr-only">Five-bar observed trade delta and EMA20 position per timeframe</caption>
         <thead><tr className="border-b border-border text-[9px] text-muted-foreground"><th scope="col" className="px-4 py-2 text-left font-normal">TF</th><th scope="col" className="py-2 text-right font-normal">5-bar Δ XAU</th><th scope="col" className="py-2 text-right font-normal">Close vs EMA20</th><th scope="col" className="px-4 py-2 text-right font-normal">Vote</th></tr></thead>
         <tbody>
           {c.matrix.length === 0 && <tr><td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">{SYNCING}</td></tr>}
@@ -62,11 +62,11 @@ export function MatrixPanel({ c }: { c: Confluence }) {
             <th scope="row" className="px-4 py-1.5 text-left font-mono font-medium">{TF_LABEL[row.tf]}</th>
             <td className={cn('py-1.5 text-right font-mono tabular-nums', tone(row.delta5))}>{row.ema20 ? num(row.delta5, 1, true) : SYNCING}</td>
             <td className={cn('py-1.5 text-right font-mono tabular-nums', tone(row.close - row.ema20))}>{row.ema20 ? num(row.close - row.ema20, 2, true) : '—'}</td>
-            <td className={cn('px-4 py-1.5 text-right font-mono font-semibold', tone(row.vote))}>{row.vote > 0 ? '+1' : row.vote < 0 ? '−1' : '0'}</td>
+            <td className={cn('px-4 py-1.5 text-right font-mono font-semibold', tone(row.vote))}>{row.vote === null ? '—' : row.vote > 0 ? '+1' : row.vote < 0 ? '−1' : '0'}</td>
           </tr>)}
         </tbody>
       </table>
     </div>
-    <div className="mt-auto flex items-center justify-between border-t border-border px-4 py-3 text-[10px]"><span className="text-muted-foreground">confluence_score</span><span className={cn('font-mono text-sm font-semibold', tone(c.confluence_score))}>{c.confluence_score > 0 ? '+' : ''}{c.confluence_score} / 8</span></div>
+    <div className="mt-auto flex items-center justify-between border-t border-border px-4 py-3 text-[10px]"><span className="text-muted-foreground">confluence_score</span><span className={cn('font-mono text-sm font-semibold', tone(c.confluence_score))}>{c.matrix.some(row => row.vote === null) || !c.matrix.length ? 'Insufficient trade coverage' : `${c.confluence_score > 0 ? '+' : ''}${c.confluence_score} / 8`}</span></div>
   </Panel>
 }

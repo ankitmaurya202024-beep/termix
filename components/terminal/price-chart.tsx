@@ -54,7 +54,7 @@ export const PriceChart = memo(function PriceChart({ bars, tf, onTfChange, live,
     const s = shape.current
     const incremental = s.tf === tf && s.first === bars[0].ts && (s.length === bars.length || s.length + 1 === bars.length)
     const toCandle = (b: XBar) => ({ time: t(b.ts), open: b.open, high: b.high, low: b.low, close: b.close })
-    const toDelta = (b: XBar) => ({ time: t(b.ts), value: Math.abs(b.delta), color: b.delta >= 0 ? '#36cba260' : '#f2748360' })
+    const toDelta = (b: XBar) => b.flow_complete ? { time: t(b.ts), value: Math.abs(b.delta), color: b.delta >= 0 ? '#36cba260' : '#f2748360' } : { time: t(b.ts) }
     if (incremental) {
       if (s.length + 1 === bars.length && bars.length > 1) { series.update(toCandle(bars[bars.length - 2])); delta.current?.update(toDelta(bars[bars.length - 2])) }
       series.update(toCandle(tail))
@@ -104,7 +104,7 @@ export const PriceChart = memo(function PriceChart({ bars, tf, onTfChange, live,
 
   useEffect(() => { if (!expanded) return; const close = (e: KeyboardEvent) => { if (e.key === 'Escape') setExpanded(false) }; window.addEventListener('keydown', close); return () => window.removeEventListener('keydown', close) }, [expanded])
 
-  return <Panel title="Price action · Solution-A delta" icon={<CandlestickChart className="size-3.5" />} className={cn('chart-panel', expanded && 'chart-expanded')} action={<div className="flex items-center gap-2 text-[10px] font-normal normal-case tracking-normal"><StatusDot live={live} /><span className="text-muted-foreground">XAU-USDT-SWAP</span><Button size="icon-xs" variant="ghost" onClick={() => setExpanded(v => !v)} aria-label={expanded ? 'Collapse chart' : 'Expand chart'}>{expanded ? <Minimize2 /> : <Maximize2 />}</Button></div>}>
+  return <Panel title="Price action · observed trade delta" icon={<CandlestickChart className="size-3.5" />} className={cn('chart-panel', expanded && 'chart-expanded')} action={<div className="flex items-center gap-2 text-[10px] font-normal normal-case tracking-normal"><StatusDot live={live} /><span className="text-muted-foreground">XAU-USDT-SWAP</span><Button size="icon-xs" variant="ghost" onClick={() => setExpanded(v => !v)} aria-label={expanded ? 'Collapse chart' : 'Expand chart'}>{expanded ? <Minimize2 /> : <Maximize2 />}</Button></div>}>
     <div className="chart-toolbar">
       <div className="flex items-center gap-1 overflow-x-auto" role="group" aria-label="Chart timeframe">{TFS.map(k => <Button key={k} size="xs" variant="ghost" aria-pressed={tf === k} onClick={() => onTfChange(k)} className={cn('h-7 rounded px-2.5 font-mono text-[11px]', tf === k ? 'bg-primary/12 text-primary hover:bg-primary/20' : 'text-muted-foreground')}>{TF_LABEL[k]}</Button>)}</div>
       <div className="ml-auto flex"><Button size="icon-xs" variant="ghost" aria-label="Reset chart zoom" onClick={() => chart.current?.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - VIEWPORT[tf]), to: bars.length + 4 })}><RotateCcw /></Button></div>
@@ -112,7 +112,7 @@ export const PriceChart = memo(function PriceChart({ bars, tf, onTfChange, live,
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-3 font-mono text-[10px]">
       <span className="font-medium text-foreground">XAUUSDT <span className="text-muted-foreground">· {TF_LABEL[tf]} · {bars.length} bars</span></span>
       {(['open', 'high', 'low', 'close'] as const).map(k => <span key={k} className="text-muted-foreground">{k[0].toUpperCase()} <span className={last && last.close >= last.open ? 'text-positive' : 'text-negative'}>{px(last?.[k])}</span></span>)}
-      <span className="text-muted-foreground">Δ <span className={last && last.delta >= 0 ? 'text-positive' : 'text-negative'}>{last ? num(last.delta, 2, true) : '—'}</span> XAU</span>
+      <span className="text-muted-foreground">Δ <span className={last && last.delta >= 0 ? 'text-positive' : 'text-negative'}>{last?.flow_complete ? num(last.delta, 2, true) : 'Unavailable'}</span> XAU</span>
       <span className="text-muted-foreground">Vol <span className="text-foreground">{last ? num(last.volume, 1) : '—'}</span></span>
     </div>
     <div className="relative min-h-0 flex-1">

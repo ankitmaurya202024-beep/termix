@@ -15,6 +15,7 @@ export type XBar = {
   buy_vol: number
   sell_vol: number
   delta: number
+  flow_complete: boolean
 }
 
 export type Flow = { buy_vol: number; sell_vol: number; delta: number; trades: number }
@@ -66,6 +67,7 @@ export type CloseIntel = {
   range_atr: number
   delta: number
   delta_confirm: boolean
+  delta_available: boolean
   break_state: 'ABOVE_PREV_HIGH' | 'BELOW_PREV_LOW' | 'INSIDE_PREV'
   ema_side: 'ABOVE' | 'BELOW' | 'MIXED'
 }
@@ -208,7 +210,7 @@ export type Confluence = {
   oi_regime: OiRegime
   oi_delta_xau: number | null
   oi_price_delta: number | null
-  matrix: { tf: Tf; delta5: number; ema20: number; close: number; vote: -1 | 0 | 1 }[]
+  matrix: { tf: Tf; delta5: number | null; ema20: number; close: number; vote: -1 | 0 | 1 | null }[]
   confluence_score: number
   terminal_bias: 'STRONG BULLISH' | 'STRONG BEARISH' | 'MIXED / CHOP' | 'SYNCING...'
 }

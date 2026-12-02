@@ -28,7 +28,7 @@ export function CloseIntelPanel({ cards, active, onSelect }: { cards: Record<Tf,
                 <td className="py-1.5 text-right">{ci.body_pct.toFixed(0)}%</td>
                 <td className="py-1.5 text-right text-muted-foreground">{ci.upper_wick_pct.toFixed(0)}/{ci.lower_wick_pct.toFixed(0)}</td>
                 <td className={cn('py-1.5 text-right', ci.vol_ratio >= 1.3 && 'text-primary')}>{ci.vol_ratio.toFixed(2)}</td>
-                <td className={cn('py-1.5 text-right', ci.delta_confirm ? 'text-positive' : 'text-muted-foreground')}>{ci.delta_confirm ? '✓' : '×'}</td>
+                <td className={cn('py-1.5 text-right', ci.delta_confirm ? 'text-positive' : 'text-muted-foreground')}>{!ci.delta_available ? '—' : ci.delta_confirm ? '✓' : '×'}</td>
                 <td className={cn('py-1.5 text-right', ci.ema_side === 'ABOVE' ? 'text-positive' : ci.ema_side === 'BELOW' ? 'text-negative' : 'text-muted-foreground')}>{ci.ema_side}</td>
                 <td className="py-1.5 pr-4 text-right text-muted-foreground">{ci.break_state === 'ABOVE_PREV_HIGH' ? '↑ PH' : ci.break_state === 'BELOW_PREV_LOW' ? '↓ PL' : 'inside'}</td>
               </> : <td colSpan={10} className="py-1.5 text-muted-foreground">{SYNCING}</td>}

@@ -16,43 +16,16 @@ export function parseRow(row: CandleRow, tfMs: number): XBar | null {
     ts, open, high, low, close, volume, quote_vol,
     close_ts: ts + tfMs - 1,
     is_closed: String(row[8]) === '1',
-    trades: Math.trunc(Number.parseFloat(row[5]) || 0),
+    trades: 0,
     buy_vol: 0,
     sell_vol: 0,
     delta: 0,
+    flow_complete: false,
   }
 }
 
 /**
- * Solution A — Mechanism 1: 1-minute intrabar CLV + tick-rule hybrid estimator.
- * 70% weight on close location inside the range, 30% on body direction; tick rule on flat bars.
- */
-export function compute1mHistoricalOrderflow(bar: Pick<XBar, 'open' | 'high' | 'low' | 'close' | 'volume'>, prevClose: number) {
-  const { open: o, high: h, low: l, close: c, volume: volXau } = bar
-  const rng = h - l
-  let buyRatio: number
-  if (rng > 0) {
-    const clvBuyRatio = (c - l) / rng
-    const bodyRatio = 0.5 + 0.5 * ((c - o) / rng)
-    buyRatio = 0.7 * clvBuyRatio + 0.3 * bodyRatio
-  } else {
-    buyRatio = c > prevClose ? 0.65 : c < prevClose ? 0.35 : 0.5
-  }
-  const buy_vol = volXau * buyRatio
-  const sell_vol = volXau - buy_vol
-  return { buy_vol, sell_vol, delta: buy_vol - sell_vol }
-}
-
-export function applyEstimatedFlow(bars: XBar[]) {
-  for (let i = 0; i < bars.length; i++) {
-    const prevClose = i > 0 ? bars[i - 1].close : bars[i].open
-    Object.assign(bars[i], compute1mHistoricalOrderflow(bars[i], prevClose))
-  }
-}
-
-/**
- * Solution A — Mechanism 2: overwrite HTF buy/sell/delta with the sum of constituent 1m bars
- * for every HTF bar inside the 1m history window (fixes absorption-wick misreads).
+ * Roll up constituent one-minute trades and mark complete only when every minute is covered.
  */
 export function rollup1mDeltaToHtf(bars1m: XBar[], htfBars: XBar[], tfMs: number) {
   const oldest1mTs = bars1m.length ? bars1m[0].ts : 0
@@ -67,6 +40,7 @@ export function rollup1mDeltaToHtf(bars1m: XBar[], htfBars: XBar[], tfMs: number
     if (htf.ts < oldest1mTs) continue
     const sub = buckets.get(htf.ts)
     if (!sub?.length) continue
+    htf.flow_complete = sub.length === tfMs / 60000 && sub[0].ts === htf.ts && sub.every((b, i) => b.flow_complete && b.ts === htf.ts + i * 60000)
     htf.buy_vol = sub.reduce((sum, b) => sum + b.buy_vol, 0)
     htf.sell_vol = sub.reduce((sum, b) => sum + b.sell_vol, 0)
     htf.delta = htf.buy_vol - htf.sell_vol

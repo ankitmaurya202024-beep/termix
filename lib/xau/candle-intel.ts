@@ -28,7 +28,7 @@ function classify(c: XBar, p: XBar): CandlePattern {
 
 export const emptyCloseIntel = (): CloseIntel => ({
   ready: false, bar_ts: 0, close_time_ms: 0, open: 0, high: 0, low: 0, close: 0, dir: 'SYNCING', score: 0, long_pts: 0, short_pts: 0,
-  pattern: 'DOJI', body_pct: 0, upper_wick_pct: 0, lower_wick_pct: 0, clv: 0, vol_ratio: 0, range_atr: 0, delta: 0, delta_confirm: false,
+  pattern: 'DOJI', body_pct: 0, upper_wick_pct: 0, lower_wick_pct: 0, clv: 0, vol_ratio: 0, range_atr: 0, delta: 0, delta_confirm: false, delta_available: false,
   break_state: 'INSIDE_PREV', ema_side: 'MIXED',
 })
 
@@ -70,7 +70,7 @@ export function analyzeClosedCandle(bars: XBar[], ind: IndicatorState, tfMs: num
   const [pl, ps] = patternPts[pattern] ?? [breakState === 'ABOVE_PREV_HIGH' ? 12 : 0, breakState === 'BELOW_PREV_LOW' ? 12 : 0]
   l += pl; s += ps
 
-  const deltaConfirm = (bull && c.delta > 0) || (bear && c.delta < 0) || (pattern === 'BULL_PIN' && c.delta > 0) || (pattern === 'BEAR_PIN' && c.delta < 0)
+  const deltaConfirm = c.flow_complete && ((bull && c.delta > 0) || (bear && c.delta < 0) || (pattern === 'BULL_PIN' && c.delta > 0) || (pattern === 'BEAR_PIN' && c.delta < 0))
   if (deltaConfirm && c.delta > 0) l += 15
   if (deltaConfirm && c.delta < 0) s += 15
 
@@ -100,6 +100,7 @@ export function analyzeClosedCandle(bars: XBar[], ind: IndicatorState, tfMs: num
     range_atr: round(range / Math.max(ind.atr14, 1e-9), 2),
     delta: c.delta,
     delta_confirm: deltaConfirm,
+    delta_available: c.flow_complete,
     break_state: breakState,
     ema_side: emaSide,
   }

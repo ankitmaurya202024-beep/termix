@@ -29,7 +29,7 @@ export function deepFreeze<T>(value: T): T {
   return value
 }
 
-const KEY = 'omni_xau_locks_v18'
+const KEY = 'omni_xau_verified_flow_locks_v1'
 
 export type PersistedCard = { locked_signal: LockedSignal; tp1_hit: boolean; tp2_hit: boolean; dynamic_trail_sl: number; ideal_state: IdealState }
 type Store = { cards: Partial<Record<Tf, PersistedCard>>; history: ResolvedSignal[] }

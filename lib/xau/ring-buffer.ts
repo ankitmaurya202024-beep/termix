@@ -1,7 +1,7 @@
 import type { XBar } from './types'
 
 /** Solution A — Mechanism 4: persistent 00:00 UTC ring-buffer of tick-exact closed 1m flow. */
-const PREFIX = 'okx_xau_flow_'
+const PREFIX = 'okx_xau_exact_v2_'
 type Entry = [buy_vol: number, sell_vol: number, delta: number, trades: number]
 
 export const flowKey = (ms: number) => {

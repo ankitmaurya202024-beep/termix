@@ -148,7 +148,7 @@ export function ScalpCardView({ card, nowMs, active, onSelect, large, strategy =
       <span>CLV {num(sig?.close_snapshot.clv ?? ci?.clv, 2, true)}</span>
       <span>Body {(sig?.close_snapshot.body_pct ?? ci?.body_pct ?? 0).toFixed(0)}%</span>
       <span>Vol {(sig?.close_snapshot.vol_ratio ?? ci?.vol_ratio ?? 0).toFixed(2)}×</span>
-      <span className={(sig?.close_snapshot.delta_confirm ?? ci?.delta_confirm) ? 'text-positive' : ''}>Δ {(sig?.close_snapshot.delta_confirm ?? ci?.delta_confirm) ? '✓' : '×'}</span>
+      <span className={(sig?.close_snapshot.delta_confirm ?? ci?.delta_confirm) ? 'text-positive' : ''}>Δ {!sig && !ci?.delta_available ? '—' : (sig?.close_snapshot.delta_confirm ?? ci?.delta_confirm) ? '✓' : '×'}</span>
     </div>}
     <div className="mt-auto grid grid-cols-3 gap-2 border-t border-border pt-2 font-mono text-[10px]">
       <div><div className="font-sans text-[8px] text-muted-foreground">PNL $/XAU</div><div className={tone(sig ? card.unrealized_pnl_xau : null)}>{sig ? num(card.unrealized_pnl_xau, 2, true) : '—'}</div></div>

@@ -32,7 +32,7 @@ export function classifyOi(samples: OiSample[], nowMs: number): { regime: OiRegi
 
 function absorption(bars: XBar[]) {
   const bar = bars.at(-2)
-  if (!bar?.is_closed || bars.length < 23) return { bull: false, bear: false }
+  if (!bar?.is_closed || !bar.flow_complete || bars.length < 23) return { bull: false, bear: false }
   const window = bars.slice(-22, -2)
   const avgVol20 = window.reduce((sum, b) => sum + b.volume, 0) / window.length
   const range = bar.high - bar.low
@@ -107,11 +107,12 @@ export function computeConfluence(
     out.vwap_upper_1sd = vwap + std; out.vwap_lower_1sd = vwap - std
     out.vwap_upper_2sd = vwap + 2 * std; out.vwap_lower_2sd = vwap - 2 * std
   }
-  if (todays.length) out.cvd = cvd
+  const completeDayFlow = todays.length > 0 && todays[0].ts === today0 && todays.every((b, i) => b.flow_complete && (i === 0 || b.ts === todays[i - 1].ts + 60000))
+  if (completeDayFlow) out.cvd = cvd
   if (Number.isFinite(asianHigh)) { out.asian_high = asianHigh; out.asian_low = asianLow }
 
   // CVD divergence at PDH / PDL / Asian range boundaries (last 60 minutes split into two halves)
-  if (todays.length >= 60) {
+  if (todays.length >= 60 && todays.slice(-60).every((b, i, list) => b.flow_complete && (i === 0 || b.ts === list[i - 1].ts + 60000))) {
     const n = todays.length
     const prior = { from: n - 60, to: n - 30 }
     const recent = { from: n - 30, to: n }
@@ -146,14 +147,16 @@ export function computeConfluence(
     const list = bars[tf]
     const s = ind[tf]
     const last = list.at(-1)
-    if (!last || !s.ready) { out.matrix.push({ tf, delta5: 0, ema20: 0, close: 0, vote: 0 }); continue }
-    const delta5 = list.slice(-5).reduce((sum, b) => sum + b.delta, 0)
+    if (!last || !s.ready) { out.matrix.push({ tf, delta5: null, ema20: 0, close: 0, vote: null }); continue }
+    const window = list.slice(-5)
+    if (window.length < 5 || !window.every(b => b.flow_complete)) { out.matrix.push({ tf, delta5: null, ema20: s.live_ema20, close: last.close, vote: null }); continue }
+    const delta5 = window.reduce((sum, b) => sum + b.delta, 0)
     const vote: -1 | 0 | 1 = delta5 > 0 && last.close > s.live_ema20 ? 1 : delta5 < 0 && last.close < s.live_ema20 ? -1 : 0
     score += vote
     out.matrix.push({ tf, delta5, ema20: s.live_ema20, close: last.close, vote })
   }
   out.confluence_score = score
-  out.terminal_bias = score >= 5 ? 'STRONG BULLISH' : score <= -5 ? 'STRONG BEARISH' : 'MIXED / CHOP'
+  out.terminal_bias = out.matrix.some(row => row.vote === null) ? 'SYNCING...' : score >= 5 ? 'STRONG BULLISH' : score <= -5 ? 'STRONG BEARISH' : 'MIXED / CHOP'
   out.ready = out.utc_vwap !== null
   return out
 }

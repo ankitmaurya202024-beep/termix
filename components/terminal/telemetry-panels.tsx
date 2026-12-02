@@ -44,7 +44,7 @@ export function TapePanel({ s }: { s: EngineSnapshot }) {
       <div className="min-h-0">
         <div className="flex items-center gap-1.5 px-4 py-2 text-[9px] text-muted-foreground"><Skull className="size-3" aria-hidden="true" />XAU-USDT-SWAP liquidations</div>
         <ul className="max-h-72 overflow-y-auto px-4 pb-2" aria-label="Live liquidations">
-          {s.liquidations.length === 0 && <li className="py-4 text-center text-[10px] leading-relaxed text-muted-foreground">No gold liquidations since connect.<br />Stream is live; prints appear on forced closes.</li>}
+          {s.liquidations.length === 0 && <li className="py-4 text-center text-[10px] leading-relaxed text-muted-foreground">No gold liquidations received.<br />{s.feedStatus === 'LIVE' ? 'Prints appear on forced closes.' : 'The feed is not currently live.'}</li>}
           {s.liquidations.map((l, i) => <li key={`${l.ts}-${i}`} className="grid grid-cols-3 py-0.5 font-mono text-[10px] tabular-nums">
             <span className="text-muted-foreground">{utcTime(l.ts)}</span>
             <span className={l.posSide === 'long' ? 'text-negative' : 'text-positive'}>{l.posSide.toUpperCase()} @ {px(l.bkPx, 1)}</span>

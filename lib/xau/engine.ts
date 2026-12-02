@@ -1,7 +1,7 @@
 import { CHANNEL_TO_TF, FETCH_PLAN, INDEX_ID, INST_ID, MAX_BUFFER, OKX_BAR, TFS, TF_MS, WS_URLS, type Tf } from './constants'
 import { classifyOi, computeConfluence, emptyConfluence, type OiSample } from './confluence'
 import { commitClosedBar, emptyIndicators, initIndicators, projectLive } from './indicators'
-import { addFlow, applyEstimatedFlow, compute1mHistoricalOrderflow, mergeBatches, parseRow, rollup1mDeltaToHtf, type CandleRow } from './orderflow'
+import { addFlow, mergeBatches, parseRow, rollup1mDeltaToHtf, type CandleRow } from './orderflow'
 import { okxGet } from './rest'
 import { loadTodayFlow, persistClosed1m, pruneOldFlow } from './ring-buffer'
 import { emptyCard, onCardBarClose, updateAll8ScalpTradeCards, type Bbo, type Consensus } from './scalp-cards'
@@ -92,11 +92,14 @@ export class XauEngine {
   private latencyStrikes = 0
   private exchangeLatency: number | null = null
   private publicDownAt = 0
+  private lastCandleAt = 0
+  private lastFeedStatus: FeedStatus = 'SYNCING'
+  private subscribed = new Set<string>()
   private boot: BootStep[] = [
     { label: 'Step 0 · Open business + public WebSockets (buffering)', status: 'pending' },
     { label: 'Step 1 · Server time, ctVal, OI snapshot, 500 tick trades', status: 'pending' },
     { label: 'Step 2 · 8-TF candle pagination + history-trades backfill', status: 'pending' },
-    { label: 'Step 3 · Solution A (M1 → M4 → M3 → M2)', status: 'pending' },
+    { label: 'Step 3 · Verified trade coverage and 1m rollup', status: 'pending' },
     { label: 'Step 4 · Indicators, close-candle intel + sealed lock restore', status: 'pending' },
     { label: 'Step 5 · Drain buffered WebSocket queue', status: 'pending' },
   ]
@@ -106,6 +109,8 @@ export class XauEngine {
   private snapshot: EngineSnapshot
   private listeners = new Set<() => void>()
   private emitTimer: ReturnType<typeof setTimeout> | undefined
+  private recomputeTimer: ReturnType<typeof setTimeout> | undefined
+  private forceRecompute = false
   private intervals: ReturnType<typeof setInterval>[] = []
   private stopped = false
   private business: OkxSocket
@@ -117,7 +122,7 @@ export class XauEngine {
       urls: WS_URLS.business,
       subscribe: { op: 'subscribe', args: TFS.map(tf => ({ channel: `candle${OKX_BAR[tf]}`, instId: INST_ID })) },
       onMessage: data => this.onFrame(data),
-      onOpen: reconnect => { this.staleHalt = false; if (reconnect && this.hydrated) for (const tf of TFS) this.healFromLast(tf) },
+      onOpen: reconnect => { for (const tf of TFS) this.subscribed.delete(`candle${OKX_BAR[tf]}`); this.staleHalt = false; if (reconnect && this.hydrated) for (const tf of TFS) this.healFromLast(tf) },
       onClose: () => this.scheduleEmit(),
     })
     this.public = new OkxSocket({
@@ -136,8 +141,14 @@ export class XauEngine {
         ],
       },
       onMessage: data => this.onFrame(data),
-      onOpen: reconnect => { this.staleHalt = false; this.latencyStrikes = 0; if (reconnect && this.hydrated) void this.backfillTradesAfterReconnect() },
-      onClose: () => { if (!this.publicDownAt) this.publicDownAt = Date.now(); this.scheduleEmit() },
+      onOpen: reconnect => {
+        for (const channel of ['bbo-tbt', 'trades', 'liquidation-orders', 'mark-price', 'index-tickers', 'funding-rate', 'open-interest']) this.subscribed.delete(channel)
+        this.staleHalt = false
+        this.latencyStrikes = 0
+        if (this.hydrated && (reconnect || this.publicDownAt)) void this.backfillTradesAfterReconnect()
+        else if (this.publicDownAt) { this.markNonExact(this.publicDownAt, this.nowSynced()); this.publicDownAt = 0 }
+      },
+      onClose: () => { if (!this.publicDownAt) this.publicDownAt = this.nowSynced(); this.markNonExact(this.publicDownAt, this.nowSynced()); this.recompute(true); this.scheduleEmit() },
     })
     this.snapshot = this.buildSnapshot()
   }
@@ -159,6 +170,7 @@ export class XauEngine {
     this.intervals.forEach(clearInterval)
     this.intervals = []
     clearTimeout(this.emitTimer)
+    clearTimeout(this.recomputeTimer)
   }
 
   private setStep(i: number, status: BootStep['status'], detail?: string) {
@@ -229,6 +241,7 @@ export class XauEngine {
       // Step 5
       this.setStep(5, 'running')
       this.hydrated = true
+      if (this.public.state !== 'open' && !this.publicDownAt) this.publicDownAt = this.nowSynced()
       const queued = this.queue
       this.queue = []
       for (const frame of queued) this.dispatch(frame)
@@ -281,9 +294,6 @@ export class XauEngine {
     const b1m = this.bars['1m']
     if (!b1m.length) throw new Error('No 1m candles returned by OKX')
 
-    // Mechanism 1: CLV + tick-rule estimate (all 1m bars, and base layer for 3m..4h)
-    for (const tf of TFS) applyEstimatedFlow(this.bars[tf])
-
     // Mechanism 4: overlay today's persisted tick-exact 1m flow
     const nowMs = this.nowSynced()
     pruneOldFlow(nowMs)
@@ -292,6 +302,7 @@ export class XauEngine {
       const entry = cache.get(bar.ts)
       if (!entry || !bar.is_closed) continue
       ;[bar.buy_vol, bar.sell_vol, bar.delta, bar.trades] = entry
+      bar.flow_complete = true
       this.stats.ringBars++
     }
 
@@ -319,14 +330,14 @@ export class XauEngine {
     }
     const oldestBucket = Number.isFinite(oldestTradeTs) ? Math.floor(oldestTradeTs / 60000) * 60000 : Number.POSITIVE_INFINITY
     for (const bar of b1m) {
-      if (!bar.is_closed || bar.ts <= oldestBucket || bar.ts >= forming1mTs) continue
+      if (!bar.is_closed || bar.ts <= oldestBucket || bar.ts >= forming1mTs || this.nonExact1m.has(bar.ts)) continue
       const flow = buckets.get(bar.ts)
       if (!flow) continue
-      Object.assign(bar, { buy_vol: flow.buy_vol, sell_vol: flow.sell_vol, delta: flow.delta, trades: flow.trades })
+      Object.assign(bar, { buy_vol: flow.buy_vol, sell_vol: flow.sell_vol, delta: flow.delta, trades: flow.trades, flow_complete: true })
       persistClosed1m(bar)
       this.stats.tickExact++
     }
-    this.tickCoverageFrom = oldestTradeTs <= forming1mTs ? forming1mTs : forming1mTs + 60000
+    this.tickCoverageFrom = Number.isFinite(oldestBucket) ? oldestBucket + 60000 : Number.POSITIVE_INFINITY
 
     // Mechanism 2: 1m → HTF delta rollup (inherits M3 / M4 overrides)
     for (const tf of TFS) if (tf !== '1m') rollup1mDeltaToHtf(b1m, this.bars[tf], TF_MS[tf])
@@ -341,51 +352,50 @@ export class XauEngine {
       this.liveFlow[tf].clear()
       this.liveFlow[tf].set(last.ts, { ...formingFlow })
       this.bootBarTs[tf] = last.ts
-      this.syncFlow(tf, last, true)
+      this.syncFlow(tf, last)
     }
   }
 
   // ───────────────────────────── order-flow sync ─────────────────────────────
 
-  private syncFlow(tf: Tf, bar: XBar, scaleToVolume: boolean) {
+  private syncFlow(tf: Tf, bar: XBar) {
     const flow = { ...(this.liveFlow[tf].get(bar.ts) ?? emptyFlow()) }
     if (bar.ts === this.bootBarTs[tf]) addFlow(flow, this.preBoot[tf])
-    const total = flow.buy_vol + flow.sell_vol
-    if (scaleToVolume && bar.volume > 0) {
-      if (total > 0) {
-        const k = bar.volume / total
-        flow.buy_vol *= k
-        flow.sell_vol *= k
-      } else {
-        const list = this.bars[tf]
-        const prev = list.at(-1) === bar ? list.at(-2) : list.at(-1)
-        const est = compute1mHistoricalOrderflow(bar, prev?.close ?? bar.open)
-        flow.buy_vol = est.buy_vol
-        flow.sell_vol = est.sell_vol
-      }
-    } else if (total === 0) return
+    const end = Math.min(bar.ts + TF_MS[tf], this.nowSynced())
+    let interrupted = false
+    for (const minute of this.nonExact1m) if (minute >= bar.ts && minute < end) { interrupted = true; break }
+    bar.flow_complete = bar.ts >= this.tickCoverageFrom && !interrupted && !this.publicDownAt && this.public.state === 'open'
     bar.buy_vol = flow.buy_vol
     bar.sell_vol = flow.sell_vol
     bar.delta = flow.buy_vol - flow.sell_vol
-    if (flow.trades > 0) bar.trades = flow.trades
+    bar.trades = flow.trades
   }
 
   // ───────────────────────────── frame routing ─────────────────────────────
 
   private onFrame(data: string) {
-    if (!this.hydrated) { this.queue.push(data); return }
+    if (!this.hydrated) {
+      if (this.queue.length >= 20_000) { this.queue.shift(); this.markNonExact(this.nowSynced() - 60_000, this.nowSynced()) }
+      this.queue.push(data)
+      return
+    }
     this.dispatch(data)
   }
 
   private dispatch(raw: string) {
     let msg: Msg
     try { msg = JSON.parse(raw) } catch { return }
-    if (msg.event) { if (msg.event === 'error') this.error = `WS ${msg.code}: ${msg.msg}`; return }
+    if (msg.event) {
+      if (msg.event === 'subscribe' && msg.arg?.channel) this.subscribed.add(msg.arg.channel)
+      if (msg.event === 'error') this.error = `WS ${msg.code}: ${msg.msg}`
+      return
+    }
     const channel = msg.arg?.channel
     if (!channel || !Array.isArray(msg.data) || !msg.data.length) return
     const tf = CHANNEL_TO_TF[channel]
     if (tf) {
       if (msg.arg?.instId !== INST_ID) return
+      if (tf === '1m') this.lastCandleAt = Date.now()
       for (const row of msg.data as CandleRow[]) this.handleCandle(tf, row)
       this.recompute(false)
       return
@@ -433,8 +443,19 @@ export class XauEngine {
         if (t.side === 'buy') bucket.buy_vol += qty
         else bucket.sell_vol += qty
         bucket.delta = bucket.buy_vol - bucket.sell_vol
-        const last = this.bars[tf].at(-1)
-        if (last && last.ts === target) this.syncFlow(tf, last, false)
+        const list = this.bars[tf]
+        const last = list.at(-1)
+        if (last && last.ts === target) this.syncFlow(tf, last)
+        else {
+          const previous = list.at(-2)
+          if (previous?.ts === target) {
+            if (t.side === 'buy') previous.buy_vol += qty
+            else previous.sell_vol += qty
+            previous.delta = previous.buy_vol - previous.sell_vol
+            previous.trades += count
+            if (tf === '1m' && previous.flow_complete) persistClosed1m(previous)
+          }
+        }
       }
       this.tape.unshift({ id: tradeId, ts, px: Number.parseFloat(t.px), qty_xau: qty, side: t.side })
     }
@@ -495,7 +516,7 @@ export class XauEngine {
       const wasClosed = last.is_closed
       last.open = incoming.open; last.high = incoming.high; last.low = incoming.low; last.close = incoming.close
       last.volume = incoming.volume; last.quote_vol = incoming.quote_vol; last.is_closed = incoming.is_closed
-      this.syncFlow(tf, last, true)
+      this.syncFlow(tf, last)
       if (incoming.is_closed && !wasClosed) this.onBarClosed(tf, last)
       projectLive(this.ind[tf], last)
       return
@@ -509,12 +530,12 @@ export class XauEngine {
     }
     if (!last.is_closed) {
       last.is_closed = true
-      this.syncFlow(tf, last, true)
+      this.syncFlow(tf, last)
       this.onBarClosed(tf, last)
     }
     this.liveFlow[tf].delete(last.ts)
     if (this.bootBarTs[tf] === last.ts) { this.preBoot[tf] = emptyFlow(); this.bootBarTs[tf] = -1 }
-    this.syncFlow(tf, incoming, true)
+    this.syncFlow(tf, incoming)
     list.push(incoming)
     if (list.length > MAX_BUFFER[tf]) list.shift()
     for (const key of this.liveFlow[tf].keys()) if (key < incoming.ts) this.liveFlow[tf].delete(key)
@@ -525,7 +546,7 @@ export class XauEngine {
   private onBarClosed(tf: Tf, bar: XBar) {
     commitClosedBar(this.ind[tf], bar)
     onCardBarClose(this.cards[tf])
-    if (tf === '1m' && bar.ts >= this.tickCoverageFrom && !this.nonExact1m.has(bar.ts)) {
+    if (tf === '1m' && bar.flow_complete && !this.publicDownAt) {
       persistClosed1m(bar)
       this.stats.tickExact++
     }
@@ -568,6 +589,7 @@ export class XauEngine {
 
   private async backfillTradesAfterReconnect() {
     const downAt = this.publicDownAt
+    if (downAt) this.markNonExact(downAt, this.nowSynced())
     this.publicDownAt = 0
     try {
       const trades = await this.get<OkxTrade>(`market/trades?instId=${INST_ID}&limit=500`, 'trades', false)
@@ -582,6 +604,9 @@ export class XauEngine {
 
   private markNonExact(fromMs: number, toMs: number) {
     for (let ts = Math.floor(fromMs / 60000) * 60000; ts <= toMs; ts += 60000) this.nonExact1m.add(ts)
+    for (const tf of TFS) for (const bar of this.bars[tf]) {
+      if (bar.ts <= toMs && bar.ts + TF_MS[tf] > fromMs) bar.flow_complete = false
+    }
   }
 
   // ───────────────────────────── watchdog / timers ─────────────────────────────
@@ -599,6 +624,8 @@ export class XauEngine {
 
   private watchdog() {
     const now = Date.now()
+    const status = this.feedStatus()
+    if (status !== this.lastFeedStatus) { this.lastFeedStatus = status; this.recompute(true) }
     for (const socket of [this.business, this.public]) {
       if (socket.state !== 'open') continue
       const idle = now - socket.lastFrameAt
@@ -615,6 +642,8 @@ export class XauEngine {
     if (!this.hydrated) return 'SYNCING'
     if (this.staleHalt) return 'STALE_HALT'
     if (this.business.state !== 'open' || this.public.state !== 'open') return 'RECONNECTING'
+    const required = [...TFS.map(tf => `candle${OKX_BAR[tf]}`), 'bbo-tbt', 'trades', 'liquidation-orders', 'mark-price', 'index-tickers', 'funding-rate', 'open-interest']
+    if (required.some(channel => !this.subscribed.has(channel)) || !this.bbo.ts || this.nowSynced() - this.bbo.ts > 15_000 || !this.lastCandleAt || Date.now() - this.lastCandleAt > 15_000) return 'STALE_HALT'
     return 'LIVE'
   }
 
@@ -654,7 +683,19 @@ export class XauEngine {
   }
 
   private recompute(forceConfluence: boolean) {
-    if (!this.hydrated) return
+    if (!this.hydrated || this.stopped) return
+    this.forceRecompute ||= forceConfluence
+    if (this.recomputeTimer) return
+    this.recomputeTimer = setTimeout(() => {
+      this.recomputeTimer = undefined
+      const force = this.forceRecompute
+      this.forceRecompute = false
+      this.recomputeNow(force)
+    }, 100)
+  }
+
+  private recomputeNow(forceConfluence: boolean) {
+    if (!this.hydrated || this.stopped) return
     const now = this.nowSynced()
     for (const tf of TFS) {
       projectLive(this.ind[tf], this.bars[tf].at(-1))
